@@ -21,9 +21,9 @@ For this app — a static React reference tool with no backend — **Netlify** i
 
 ## Option A — Netlify Drag & Drop (fastest, no coding required)
 
-1. Build the app locally:
+1. Build the app locally (requires **Node.js 20.19+ or 22**):
    ```bash
-   cd iv-drug-handbook-web
+   cd iv-drug-handbook
    npm install
    npm run build
    ```
@@ -75,23 +75,27 @@ Same result — a live shareable URL with the same security headers applied.
 
 ## What's Already Configured
 
-✅ **Security headers** (`netlify.toml` / `vercel.json`) — Content-Security-Policy, X-Frame-Options, HSTS, and more, matching the security audit already done on this app.
+✅ **Security headers** (`public/_headers` for Netlify, `vercel.json` for Vercel) — strict Content-Security-Policy (own files only, no inline scripts or styles, Trusted Types enforced), HSTS, clickjacking protection, cross-origin isolation, and a locked-down Permissions-Policy. Because `_headers` is copied into `dist/`, the headers apply even with drag-and-drop deploys.
 
 ✅ **SPA routing** — all URLs correctly serve the app (no 404s on refresh).
 
-✅ **Fast load** — the whole app is ~65KB gzipped. Loads in well under a second on any connection.
+✅ **Fast load** — React, the clinical data and the UI are split into separately cached files (about 120 KB gzipped in total); unchanged files are never re-downloaded after an update.
 
-✅ **Fully offline-capable after first load** — no external API calls, all 290+ reference drugs and the dose calculator are bundled in.
+✅ **Works offline after the first visit** — a service worker keeps a copy on the device. When online, the latest deployed version is always fetched first, so updates are never hidden behind the cache.
+
+✅ **Installable** — web app manifest and icons included.
 
 ---
 
-## Making it Installable (Optional Next Step)
+## Installing on a phone
 
 Once deployed, colleagues can:
 - **iPhone (Safari):** Share → "Add to Home Screen" → opens like a native app
-- **Android (Chrome):** Menu → "Add to Home Screen" / "Install app"
+- **Android (Chrome):** Menu → "Install app" / "Add to Home Screen"
 
-For a fuller installable experience (offline splash screen, app icon), a PWA manifest can be added later — just ask.
+## Checking security after deploying
+
+Paste the live URL into https://securityheaders.com — it should score **A+**.
 
 ---
 
@@ -99,7 +103,7 @@ For a fuller installable experience (offline splash screen, app icon), a PWA man
 
 ```bash
 # Local build & test before deploying
-cd iv-drug-handbook-web
+cd iv-drug-handbook
 npm install
 npm run build
 npm run preview     # test the production build locally at http://localhost:4173

@@ -1,7 +1,7 @@
 // IV Drug Handbook — v2.0 UI
 // Emergency & Trauma Department quick reference (HSAJB · JKN Selangor · Hospital Bintulu)
 // Clinical datasets live unchanged in ./data.js — this file is presentation only.
-import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue } from "react";
 import { DILUTION, BINTULU_ADULT, BINTULU_PAEDS, CALC_DRUGS, CAT, DRUGS } from "./data.js";
 import { Icon } from "./icons.jsx";
 
@@ -19,8 +19,8 @@ const keyOf = (proto, drug) => `${proto}:${drug.id}`;
 const findByKey = (k) => {
   if (!k) return null;
   const [p, id] = k.split(":");
+  if (!Object.prototype.hasOwnProperty.call(PROTOCOLS, p)) return null;
   const P = PROTOCOLS[p];
-  if (!P) return null;
   const drug = P.data.find(d => String(d.id) === id);
   return drug ? { proto: p, drug } : null;
 };
@@ -31,10 +31,33 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 
-function usePersisted(key, initial) {
-  const [v, setV] = useState(() => store.get(key, initial));
+// Everything read back from device storage is validated before use, so a
+// corrupted or tampered value can never break the app or inject odd state.
+function usePersisted(key, initial, valid = () => true) {
+  const [v, setV] = useState(() => { const x = store.get(key, initial); return valid(x) ? x : initial; });
   useEffect(() => { store.set(key, v); }, [key, v]);
   return [v, setV];
+}
+
+const isKeyList = (x) => Array.isArray(x) && x.length <= 200 && x.every(k => typeof k === "string" && k.length < 40 && /^[a-zA-Z]+:[\w-]+$/.test(k));
+const oneOf = (...opts) => (x) => opts.includes(x);
+
+// Weight input: digits and a single decimal point, max 5 characters (e.g. "142.5").
+export function cleanWeight(raw) {
+  let v = String(raw).replace(",", ".").replace(/[^0-9.]/g, "");
+  const i = v.indexOf(".");
+  if (i !== -1) v = v.slice(0, i + 1) + v.slice(i + 1).replace(/\./g, "");
+  return v.slice(0, 5);
+}
+
+function useOnline() {
+  const [on, setOn] = useState(() => typeof navigator === "undefined" ? true : navigator.onLine !== false);
+  useEffect(() => {
+    const up = () => setOn(true), down = () => setOn(false);
+    window.addEventListener("online", up); window.addEventListener("offline", down);
+    return () => { window.removeEventListener("online", up); window.removeEventListener("offline", down); };
+  }, []);
+  return on;
 }
 
 function matches(drug, q) {
@@ -70,7 +93,7 @@ const tint = (hex, a) => `${hex}${a}`;
 
 // ─── THEME ────────────────────────────────────────────────
 function useTheme() {
-  const [pref, setPref] = usePersisted("ivdh.theme", "system");
+  const [pref, setPref] = usePersisted("ivdh.theme", "system", oneOf("system", "light", "dark"));
   const [sysDark, setSysDark] = useState(() => typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -90,11 +113,15 @@ function useTheme() {
 
 // ─── HISTORY-AWARE NAVIGATION (Android back button works) ─
 const HOME = { tab: "drugs", drug: null };
+const TAB_IDS = ["drugs", "calc", "saved", "about"];
+const cleanRoute = (r) => (r && TAB_IDS.includes(r.tab))
+  ? { tab: r.tab, drug: (typeof r.drug === "string" && findByKey(r.drug)) ? r.drug : null }
+  : HOME;
 function useNav() {
-  const [route, setRoute] = useState(() => (window.history.state && window.history.state.ivdh) || HOME);
+  const [route, setRoute] = useState(() => cleanRoute(window.history.state?.ivdh));
   useEffect(() => {
     if (!window.history.state?.ivdh) window.history.replaceState({ ivdh: HOME }, "");
-    const onPop = (e) => setRoute(e.state?.ivdh || HOME);
+    const onPop = (e) => setRoute(cleanRoute(e.state?.ivdh));
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -183,11 +210,32 @@ function DrugRow({ drug, kind, q, onClick, protoBadge }) {
   );
 }
 
+function ProtoChips({ source, setSource, className }) {
+  return (
+        <div className={`scroller ${className}`} role="tablist" aria-label="Protocol">
+          {PROTO_IDS.map(id => {
+            const p = PROTOCOLS[id];
+            const active = id === source;
+            return (
+              <button key={id} role="tab" aria-selected={active} className={`proto-chip ${active ? "active" : ""}`}
+                style={active ? { background: p.color } : undefined}
+                onClick={() => setSource(id)}>
+                <span className="dot" style={{ background: active ? "#fff" : p.color }} />
+                {p.short}<span className="count">{p.data.length}</span>
+              </button>
+            );
+          })}
+        </div>
+  );
+}
+
 // ─── HOME / DRUG LIST ─────────────────────────────────────
 function Home({ source, setSource, search, setSearch, activeCat, setActiveCat, openDrug, theme }) {
   const proto = PROTOCOLS[source];
   const dataset = proto.data;
-  const q = search.toLowerCase().trim();
+  const deferred = useDeferredValue(search);
+  const q = deferred.toLowerCase().trim().slice(0, 60);
+  const online = useOnline();
   const stickyRef = useRef(null);
   const [stickyH, setStickyH] = useState(0);
 
@@ -232,7 +280,7 @@ function Home({ source, setSource, search, setSearch, activeCat, setActiveCat, o
       <div className="home-head">
         <div style={{ display:"flex", alignItems:"flex-end", justifyContent:"space-between", gap:12 }}>
           <div>
-            <div className="eyebrow">Emergency &amp; Trauma</div>
+            <div className="eyebrow">Emergency &amp; Trauma{!online && <span className="offline-pill">Offline · saved copy</span>}</div>
             <div className="large-title">IV Drug Handbook</div>
           </div>
           <button className="icon-btn" onClick={cycleTheme} aria-label={`Switch to ${theme.resolved === "dark" ? "light" : "dark"} mode`}>
@@ -245,7 +293,7 @@ function Home({ source, setSource, search, setSearch, activeCat, setActiveCat, o
         <div className="search">
           <Icon name="search" size={18} color="var(--text-3)" />
           <input
-            value={search} onChange={e => setSearch(e.target.value)}
+            value={search} onChange={e => setSearch(e.target.value.slice(0, 60))} maxLength={60}
             placeholder="Search drug, brand or indication"
             inputMode="search" type="search" autoComplete="off" autoCorrect="off" spellCheck={false}
             aria-label="Search drugs"
@@ -253,22 +301,12 @@ function Home({ source, setSource, search, setSearch, activeCat, setActiveCat, o
           {search && <button className="clear" onClick={() => setSearch("")} aria-label="Clear search"><Icon name="x" size={16} /></button>}
         </div>
 
-        <div className="scroller" style={{ marginTop:10 }} role="tablist" aria-label="Protocol">
-          {PROTO_IDS.map(id => {
-            const p = PROTOCOLS[id];
-            const active = id === source;
-            return (
-              <button key={id} role="tab" aria-selected={active} className={`proto-chip ${active ? "active" : ""}`}
-                style={active ? { background: p.color } : undefined}
-                onClick={() => setSource(id)}>
-                <span className="dot" style={{ background: active ? "#fff" : p.color }} />
-                {p.short}<span className="count">{p.data.length}</span>
-              </button>
-            );
-          })}
-        </div>
+        <ProtoChips source={source} setSource={setSource} className="proto-row pinned" />
+      </div>
 
-        <div className="scroller" style={{ marginTop:8 }}>
+      <div className="below-bar">
+        <ProtoChips source={source} setSource={setSource} className="proto-row unpinned" />
+        <div className="scroller" style={{ marginTop:10 }}>
           {[{ id:"all", label:"All", color: proto.color }, ...presentCats.map(([id, c]) => ({ id, label:c.label, color:c.c }))].map(c => {
             const active = activeCat === c.id;
             return (
@@ -281,7 +319,7 @@ function Home({ source, setSource, search, setSearch, activeCat, setActiveCat, o
       </div>
 
       <div className="meta-row">
-        <span className="num">{filtered.length} drug{filtered.length !== 1 ? "s" : ""}{q ? ` matching “${search.trim()}”` : ""}</span>
+        <span className="num">{filtered.length} drug{filtered.length !== 1 ? "s" : ""}{q ? ` matching “${deferred.trim()}”` : ""}</span>
         <span style={{ color: proto.color, fontWeight:700 }}>{proto.short}</span>
       </div>
 
@@ -357,7 +395,7 @@ function Saved({ favs, recents, openDrug, clearRecents }) {
 // ─── DETAIL SHELL ─────────────────────────────────────────
 function DetailShell({ drug, onBack, fav, toggleFav, children }) {
   return (
-    <div className="view">
+    <div className="view narrow">
       <TopBar title={drug.name} onBack={onBack} right={<StarBtn on={fav} onClick={toggleFav} />} />
       {children}
       <PharmacyNote />
@@ -395,7 +433,7 @@ function DrugTable({ data, weight, setWeight }) {
       <div className="weight-pick">
         <span className="lbl">Highlight weight</span>
         <span style={{ position:"relative", display:"inline-flex", alignItems:"center" }}>
-          <input className="mini-input num" value={weight} onChange={e => setWeight(e.target.value)} inputMode="decimal" type="number" placeholder="—" aria-label="Patient weight in kg" />
+          <input className="mini-input num" value={weight} onChange={e => setWeight(cleanWeight(e.target.value))} inputMode="decimal" type="text" pattern="[0-9]*[.]?[0-9]*" maxLength={5} placeholder="—" aria-label="Patient weight in kg" />
           <span style={{ position:"absolute", right:10, fontSize:13, fontWeight:700, color:"var(--text-3)", pointerEvents:"none" }}>kg</span>
         </span>
       </div>
@@ -626,7 +664,7 @@ function BintuluPaedsDetail({ drug, ...shell }) {
 // ─── WEIGHT-BASED DOSE CALCULATOR ─────────────────────────
 // Dose logic (round / compute / computeVolume) is unchanged from v1.
 function Calculator({ weight, setWeight }) {
-  const [group, setGroup] = usePersisted("ivdh.calcGroup", "paeds");
+  const [group, setGroup] = usePersisted("ivdh.calcGroup", "paeds", oneOf("paeds", "adult"));
   const [q, setQ] = useState("");
   const [altStrength, setAltStrength] = useState({});
 
@@ -694,9 +732,9 @@ function Calculator({ weight, setWeight }) {
       <div className="topbar" style={{ paddingTop:"calc(var(--safe-top) + 10px)" }}>
         <div className={`weight-field ${validW ? "valid" : ""}`} style={{ "--wcol": accent }}>
           <input
-            value={weight} onChange={e => setWeight(e.target.value)}
+            value={weight} onChange={e => setWeight(cleanWeight(e.target.value))}
             placeholder="Weight"
-            inputMode="decimal" type="number" min="0" step="0.1"
+            inputMode="decimal" type="text" pattern="[0-9]*[.]?[0-9]*" maxLength={5} autoComplete="off"
             aria-label="Patient weight in kilograms"
           />
           <span className="unit">kg</span>
@@ -713,7 +751,7 @@ function Calculator({ weight, setWeight }) {
 
         <div className="search" style={{ marginTop:10, height:42 }}>
           <Icon name="search" size={16} color="var(--text-3)" />
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search drug or indication" inputMode="search" type="search" aria-label="Search calculator drugs" />
+          <input value={q} onChange={e => setQ(e.target.value.slice(0, 60))} maxLength={60} placeholder="Search drug or indication" inputMode="search" type="search" aria-label="Search calculator drugs" />
           {q && <button className="clear" onClick={() => setQ("")} aria-label="Clear search"><Icon name="x" size={16} /></button>}
         </div>
       </div>
@@ -738,6 +776,7 @@ function Calculator({ weight, setWeight }) {
         </section>
       )}
 
+      <div className="calc-grid">
       {list.map(d => {
         const r = compute(d);
         const f = d.formulation;
@@ -798,6 +837,7 @@ function Calculator({ weight, setWeight }) {
           </article>
         );
       })}
+      </div>
       {list.length === 0 && (
         <div className="empty">
           <div style={{ display:"flex", justifyContent:"center" }}><Icon name="search" size={30} color="var(--text-3)" /></div>
@@ -828,7 +868,7 @@ function About({ theme }) {
     { n:"⑥", c:"#0891b2", h:"MPS-YPC PAEDIATRIC DOSING GUIDE (Calculator)", q:"“A Quick Guide to Paediatric Dosing for Pharmacists”", o:"Malaysian Pharmacists Society, Young Pharmacists Chapter · ref. Frank Shann 17th Ed & MIMS Malaysia · mpsypc.com.my/publications" },
   ];
   return (
-    <div className="view">
+    <div className="view narrow">
       <div style={{ textAlign:"center", padding:"calc(var(--safe-top) + 32px) 20px 8px" }}>
         <div className="app-badge"><Icon name="syringe" size={38} color="#fff" /></div>
         <div style={{ fontSize:24, fontWeight:800, letterSpacing:"-0.02em" }}>IV Drug Handbook</div>
@@ -858,6 +898,8 @@ function About({ theme }) {
           <li>Save drugs with ☆ and see recently viewed drugs</li>
           <li>Enter a weight on an infusion table to highlight its column</li>
           <li>Weight entered in the calculator carries over to infusion tables</li>
+          <li>Works offline after the first visit, and can be installed to the home screen</li>
+          <li>Wider layouts for tablets and desktop screens</li>
         </ul>
       </Card>
 
@@ -930,12 +972,12 @@ function BottomNav({ tab, onTab }) {
 export default function App() {
   const theme = useTheme();
   const { route, go, back } = useNav();
-  const [source, setSourceRaw] = usePersisted("ivdh.source", "ed");
+  const [source, setSourceRaw] = usePersisted("ivdh.source", "ed", (x) => Object.prototype.hasOwnProperty.call(PROTOCOLS, x));
   const [search, setSearch] = useState("");
   const [activeCat, setActiveCat] = useState("all");
   const [weight, setWeight] = useState(""); // shared calculator ⇄ infusion tables; deliberately not persisted between sessions
-  const [favs, setFavs] = usePersisted("ivdh.favs", []);
-  const [recents, setRecents] = usePersisted("ivdh.recents", []);
+  const [favs, setFavs] = usePersisted("ivdh.favs", [], isKeyList);
+  const [recents, setRecents] = usePersisted("ivdh.recents", [], isKeyList);
 
   const safeSource = PROTOCOLS[source] ? source : "ed";
   const setSource = (s) => { setSourceRaw(s); setActiveCat("all"); };
