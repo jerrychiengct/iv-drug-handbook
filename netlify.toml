@@ -3,24 +3,14 @@
   publish = "dist"
 
 [build.environment]
-  NODE_VERSION = "18"
+  NODE_VERSION = "22"
 
-# SPA fallback — single-page app, all routes serve index.html
+# SPA fallback — real files (sw.js, manifest, icons, assets) are served first
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
 
-# ─── SECURITY HEADERS ───────────────────────────────────────
-# App makes no external network calls — CSP locked to 'self' only.
-[[headers]]
-  for = "/*"
-  [headers.values]
-    Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
-    X-Frame-Options = "DENY"
-    X-Content-Type-Options = "nosniff"
-    Referrer-Policy = "strict-origin-when-cross-origin"
-    Strict-Transport-Security = "max-age=63072000; includeSubDomains; preload"
-    Permissions-Policy = "geolocation=(), camera=(), microphone=(), payment=(), usb=(), interest-cohort=()"
-    Cross-Origin-Opener-Policy = "same-origin"
-    Cross-Origin-Resource-Policy = "same-origin"
+# ─── HEADERS ────────────────────────────────────────────────
+# Security + caching headers live in public/_headers (copied into dist/),
+# so they also apply when dist/ is deployed by drag-and-drop.
